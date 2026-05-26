@@ -24,11 +24,11 @@ jobs:
 
     steps:
       - name: Checkout this repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Cache Dafang-Hacks Ingenic toolchain
         id: cache-toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/ingenic-toolchain
           key: dafang-hacks-mips-gcc520-glibc222-r3.2.1-v1
@@ -100,7 +100,7 @@ jobs:
           cat c_helper.so.elf-info.txt
 
       - name: Create / update GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: klipper-${{ steps.klipper.outputs.short }}
           name: Klipper ${{ steps.klipper.outputs.ref }} (${{ steps.klipper.outputs.desc }})
