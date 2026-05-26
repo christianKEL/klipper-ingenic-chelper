@@ -1,0 +1,132 @@
+name: Build Klipper c_helper.so
+
+on:
+  workflow_dispatch:
+    inputs:
+      klipper_ref:
+        description: 'Klipper git ref (tag, branch, or SHA). Defaults to master.'
+        required: false
+        default: 'master'
+      klipper_repo:
+        description: 'Klipper repo to clone (override for forks like DangerKlipper/Kalico).'
+        required: false
+        default: 'https://github.com/Klipper3d/klipper.git'
+  schedule:
+    # Weekly build of master so a fresh artifact is always available.
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: write   # required to create the Release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Cache Dafang-Hacks Ingenic toolchain
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/ingenic-toolchain
+          key: dafang-hacks-mips-gcc520-glibc222-r3.2.1-v1
+
+      - name: Install Dafang-Hacks Ingenic toolchain
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 \
+            https://github.com/Dafang-Hacks/mips-gcc520-glibc222-64bit-r3.2.1 \
+            ~/ingenic-toolchain
+          # Sanity check
+          ~/ingenic-toolchain/bin/mips-linux-gnu-gcc --version
+
+      - name: Resolve Klipper ref to SHA
+        id: klipper
+        run: |
+          KLIPPER_REPO="${{ inputs.klipper_repo || 'https://github.com/Klipper3d/klipper.git' }}"
+          KLIPPER_REF="${{ inputs.klipper_ref || 'master' }}"
+
+          echo "Cloning $KLIPPER_REPO @ $KLIPPER_REF"
+          git clone "$KLIPPER_REPO" /tmp/klipper
+          cd /tmp/klipper
+          git checkout "$KLIPPER_REF"
+
+          SHA=$(git rev-parse HEAD)
+          SHORT=$(git rev-parse --short=8 HEAD)
+          DESC=$(git describe --tags --always --dirty 2>/dev/null || echo "$SHORT")
+
+          {
+            echo "sha=$SHA"
+            echo "short=$SHORT"
+            echo "desc=$DESC"
+            echo "repo=$KLIPPER_REPO"
+            echo "ref=$KLIPPER_REF"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved: $KLIPPER_REF -> $SHA ($DESC)"
+
+      - name: Build c_helper.so
+        run: |
+          cd /tmp/klipper/klippy/chelper
+          rm -f c_helper.so
+          ls *.c
+          echo "===== gcc invocation ====="
+          ~/ingenic-toolchain/bin/mips-linux-gnu-gcc \
+              -shared -fPIC -O2 -mnan=2008 -mfp64 -mabs=2008 \
+              $(ls *.c) -o c_helper.so
+          echo "===== Result ====="
+          ls -la c_helper.so
+
+      - name: Validate ELF signature
+        run: |
+          ~/ingenic-toolchain/bin/mips-linux-gnu-readelf -h /tmp/klipper/klippy/chelper/c_helper.so \
+            > /tmp/klipper/klippy/chelper/c_helper.so.elf-info.txt
+          ./scripts/validate-elf.sh /tmp/klipper/klippy/chelper/c_helper.so.elf-info.txt
+
+      - name: Generate release metadata
+        id: meta
+        run: |
+          cd /tmp/klipper/klippy/chelper
+          sha256sum c_helper.so > c_helper.so.sha256
+          SHA256=$(awk '{print $1}' c_helper.so.sha256)
+          SIZE=$(wc -c < c_helper.so)
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "===== SHA256 ====="
+          cat c_helper.so.sha256
+          echo "===== ELF ====="
+          cat c_helper.so.elf-info.txt
+
+      - name: Create / update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: klipper-${{ steps.klipper.outputs.short }}
+          name: Klipper ${{ steps.klipper.outputs.ref }} (${{ steps.klipper.outputs.desc }})
+          body: |
+            Klipper `c_helper.so` cross-compiled for Ingenic XBurst2 mipsel SoCs.
+
+            ## What
+
+            - **Klipper repo**: `${{ steps.klipper.outputs.repo }}`
+            - **Klipper ref**: `${{ steps.klipper.outputs.ref }}`
+            - **Klipper SHA**: `${{ steps.klipper.outputs.sha }}`
+            - **Klipper describe**: `${{ steps.klipper.outputs.desc }}`
+
+            ## Binary
+
+            - **Size**: `${{ steps.meta.outputs.size }}` bytes
+            - **SHA256**: `${{ steps.meta.outputs.sha256 }}`
+            - **ELF flags**: `0x70001407` (validated — encodes `noreorder, pic, cpic, nan2008, o32, mips32r2`)
+            - **Toolchain**: Dafang-Hacks gcc 5.2.0 / glibc 2.22 ([repo](https://github.com/Dafang-Hacks/mips-gcc520-glibc222-64bit-r3.2.1))
+            - **gcc flags**: `-shared -fPIC -O2 -mnan=2008 -mfp64 -mabs=2008`
+
+            ## Use
+
+            See [the README](https://github.com/${{ github.repository }}#use-the-binary-on-your-printer).
+          files: |
+            /tmp/klipper/klippy/chelper/c_helper.so
+            /tmp/klipper/klippy/chelper/c_helper.so.sha256
+            /tmp/klipper/klippy/chelper/c_helper.so.elf-info.txt
+          fail_on_unmatched_files: true

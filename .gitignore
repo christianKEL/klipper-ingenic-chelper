@@ -1,0 +1,10 @@
+# Local build outputs (workflow produces these in /tmp on CI)
+*.so
+*.sha256
+*.elf-info.txt
+
+# Editor cruft
+.vscode/
+.idea/
+*.swp
+.DS_Store
